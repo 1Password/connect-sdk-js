@@ -1,9 +1,8 @@
 import { Stream, Readable } from "stream";
 import nock from "nock";
 import { isAxiosError } from "axios";
-import {FullItem, ItemBuilder, OnePasswordConnect, Vault} from "../src";
+import {ConnectError, FullItem, ItemBuilder, OnePasswordConnect, Vault} from "../src";
 import {OPConfig} from "../src/lib/op-connect";
-import {ErrorResponse} from "../src/model/errorResponse";
 import {Item} from "../src/model/item";
 import { ErrorMessageFactory, HttpErrorFactory } from "../src/lib/utils";
 import { ERROR_MESSAGE } from "../src/lib/constants";
@@ -665,7 +664,7 @@ describe("Connector HTTP errors", () => {
     });
 
     test("assert error response structure", async () => {
-        expect.assertions(4);
+        expect.assertions(7);
 
         const scope = nock(mockServerUrl)
             .get("/v1/vaults/1234")
@@ -679,21 +678,24 @@ describe("Connector HTTP errors", () => {
         try {
             await op.getVaultById("1234");
         } catch (error) {
-            expect(error).toEqual({status: 401, message: "Invalid token"} as ErrorResponse);
+            expect(error).toBeInstanceOf(ConnectError);
+            expect(error).toMatchObject({status: 401, message: "Invalid token"});
         }
 
         // Token has wrong scopes
         try {
             await op.getVaultById("1234");
         } catch (error) {
-            expect(error).toEqual({status: 403, message: "Vault not in scope"} as ErrorResponse);
+            expect(error).toBeInstanceOf(ConnectError);
+            expect(error).toMatchObject({status: 403, message: "Vault not in scope"});
         }
 
         // Vault not found
         try {
             await op.listItems("1234");
         } catch (error) {
-            expect(error).toEqual({status: 404, message: "Vault not found"} as ErrorResponse);
+            expect(error).toBeInstanceOf(ConnectError);
+            expect(error).toMatchObject({status: 404, message: "Vault not found"});
         }
 
         expect(scope.isDone()).toEqual(true);
@@ -757,4 +759,68 @@ describe("Connector HTTP errors", () => {
             }
         }
     })
+
+    test("rejects a Connect 403 with a ConnectError carrying Connect's message", async () => {
+        const message = "Your account doesn't include access to this feature.";
+        nock(mockServerUrl)
+            .get("/v1/vaults/1234")
+            .reply(403, JSON.stringify({status: 403, message}), {"content-type": "application/json"});
+
+        const error = await op.getVaultById("1234").catch((error_) => error_);
+
+        expect(error).toBeInstanceOf(Error);
+        expect(error).toBeInstanceOf(ConnectError);
+        expect(error.status).toEqual(403);
+        expect(error.message).toEqual(message);
+        expect(String(error)).toEqual(`ConnectError: ${message}`);
+        expect(JSON.parse(JSON.stringify(error))).toEqual({status: 403, message});
+        expect({...error}).toEqual({status: 403, message});
+    });
+
+    test("falls back to the HTTP status when the error body isn't Connect JSON", async () => {
+        nock(mockServerUrl)
+            .get("/v1/vaults/1234")
+            .reply(502, "<html>Bad Gateway</html>");
+
+        const error = await op.getVaultById("1234").catch((error_) => error_);
+
+        expect(error).toBeInstanceOf(ConnectError);
+        expect(error.status).toEqual(502);
+        expect(error.message).toEqual("Request failed with status code 502");
+    });
+
+    test("keeps rejecting with the axios error when there's no response body", async () => {
+        nock(mockServerUrl)
+            .get("/v1/vaults/1234")
+            .reply(401)
+            .get("/v1/vaults/1234")
+            .replyWithError("socket hang up");
+
+        const emptyBody = await op.getVaultById("1234").catch((error) => error);
+        expect(isAxiosError(emptyBody)).toEqual(true);
+        expect(emptyBody).not.toBeInstanceOf(ConnectError);
+
+        const networkError = await op.getVaultById("1234").catch((error) => error);
+        expect(isAxiosError(networkError)).toEqual(true);
+        expect(networkError).not.toBeInstanceOf(ConnectError);
+    });
+
+    test("rejects not-found and multiple-match lookups with a ConnectError", async () => {
+        const title = "awesome_title";
+        nock(mockServerUrl)
+            .get("/v1/vaults/")
+            .query({filter: `title eq "${title}"`})
+            .reply(200, [])
+            .get("/v1/vaults/")
+            .query({filter: `title eq "${title}"`})
+            .reply(200, [{}, {}]);
+
+        const notFound = await op.getVaultByTitle(title).catch((error) => error);
+        expect(notFound).toBeInstanceOf(ConnectError);
+        expect(notFound).toMatchObject({status: 404, message: ERROR_MESSAGE.NO_VAULTS_FOUND_BY_TITLE});
+
+        const multiple = await op.getVaultByTitle(title).catch((error) => error);
+        expect(multiple).toBeInstanceOf(ConnectError);
+        expect(multiple).toMatchObject({status: 400, message: ERROR_MESSAGE.MULTIPLE_VAULTS_FOUND_BY_TITLE});
+    });
 });
