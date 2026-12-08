@@ -37,32 +37,20 @@ export class ConnectError extends Error implements HttpError {
 ConnectError.prototype.name = "ConnectError";
 
 export class HttpErrorFactory {
-    static noVaultsFoundByTitle(): HttpError {
-        return {
-            status: 404,
-            message: ERROR_MESSAGE.NO_VAULTS_FOUND_BY_TITLE
-        }
+    static noVaultsFoundByTitle(): ConnectError {
+        return new ConnectError(404, ERROR_MESSAGE.NO_VAULTS_FOUND_BY_TITLE);
     }
 
-    static multipleVaultsFoundByTitle(): HttpError {
-        return {
-            status: 400,
-            message: ERROR_MESSAGE.MULTIPLE_VAULTS_FOUND_BY_TITLE
-        }
+    static multipleVaultsFoundByTitle(): ConnectError {
+        return new ConnectError(400, ERROR_MESSAGE.MULTIPLE_VAULTS_FOUND_BY_TITLE);
     }
 
-    static noItemsFoundByTitle(): HttpError {
-        return {
-            status: 404,
-            message: ERROR_MESSAGE.NO_ITEMS_FOUND_BY_TITLE
-        }
+    static noItemsFoundByTitle(): ConnectError {
+        return new ConnectError(404, ERROR_MESSAGE.NO_ITEMS_FOUND_BY_TITLE);
     }
 
-    static multipleItemsFoundByTitle(): HttpError {
-        return {
-            status: 400,
-            message: ERROR_MESSAGE.MULTIPLE_ITEMS_FOUND_BY_TITLE
-        }
+    static multipleItemsFoundByTitle(): ConnectError {
+        return new ConnectError(400, ERROR_MESSAGE.MULTIPLE_ITEMS_FOUND_BY_TITLE);
     }
 }
 
