@@ -12,6 +12,14 @@
 
 ---
 
+[//]: # (START/v1.5.0)
+# v1.5.0
+
+## Features
+ * Errors now reject with `ConnectError`, which extends `Error` and keeps `status` and `message`. Tests that compare errors to plain objects with `toEqual` should use `toMatchObject`. {#177}
+
+---
+
 [//]: # (START/v1.4.3)
 # v1.4.3
 
