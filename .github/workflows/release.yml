@@ -5,25 +5,18 @@ name: Release SDK if needed
 # `connect-sdk-js` environment; renaming either breaks publishing.
 #
 # The `connect-sdk-js` environment only lets main, beta and release/* deploy, and
-# needs an approval from the Open Source team. Both triggers below run with the
-# ref `refs/heads/main`, so the publish job passes that branch rule. A
-# `pull_request` trigger would not: its ref is `refs/pull/<number>/merge`, which
-# never matches.
+# needs an approval from the Open Source team. Releases are started by hand from
+# main, so the publish job passes that branch rule.
+#
+# There is no automatic trigger. A `pull_request` trigger's ref is
+# `refs/pull/<number>/merge`, which never matches the branch rule, and GitHub
+# blocks `pull_request_target` on public repositories by default.
 #
 # Both jobs are safe to re-run. The publish job skips a version that is already on
 # npm, and the release job skips a GitHub release that already exists.
 
 on:
-  # pull_request_target runs this file as it is on main, with the ref of main.
-  # The jobs only run after a release PR has merged, and they check out the
-  # merge commit, which is already on main. They never run unmerged PR code.
-  pull_request_target:
-    branches:
-      - main
-    types:
-      - closed
-  # Publishes a release whose release PR has already merged, for example when
-  # the automatic run failed. Run it from main.
+  # Publishes a release whose release PR has already merged. Run it from main.
   workflow_dispatch:
     inputs:
       version:
@@ -44,12 +37,8 @@ jobs:
   publish:
     name: Publish to npm
     runs-on: ubuntu-latest
-    if: >-
-      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
-      (github.event_name == 'pull_request_target' &&
-        github.event.pull_request.merged == true &&
-        github.event.pull_request.head.repo.full_name == github.repository &&
-        startsWith(github.event.pull_request.head.ref, 'release/'))
+    # Run from main only, so the workflow file and the release commit are both reviewed.
+    if: github.ref == 'refs/heads/main'
     # Must match the environment on the npm trusted publisher config.
     environment: connect-sdk-js
     permissions:
@@ -66,43 +55,34 @@ jobs:
         with:
           egress-policy: audit
 
-      # Works out the tag, the commit to release and the release notes. The notes
-      # are the release PR's description, as before.
+      # Finds the merged release PR for the version and works out the tag, the
+      # commit to release (the PR's merge commit) and the release notes (the PR's
+      # description).
       - name: Resolve release
         id: release
         env:
           GH_TOKEN: ${{ github.token }}
-          EVENT_NAME: ${{ github.event_name }}
           INPUT_VERSION: ${{ inputs.version }}
-          PR_REF: ${{ github.event.pull_request.head.ref }}
-          PR_BODY: ${{ github.event.pull_request.body }}
-          PR_MERGE_SHA: ${{ github.event.pull_request.merge_commit_sha }}
         run: |
-          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
-            version="${INPUT_VERSION#v}"
-            if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-              echo "::error::version must look like 1.2.3, got '$INPUT_VERSION'"
-              exit 1
-            fi
-            branch="release/v$version"
-            # gh pr list matches the head branch by name, even after the branch is
-            # deleted. (The REST pulls API ignores an unknown head and returns
-            # every PR.)
-            pr=$(gh pr list --repo "$GITHUB_REPOSITORY" --state merged --base main --head "$branch" \
-              --json headRefName,isCrossRepository,mergeCommit,body \
-              | jq -c --arg b "$branch" '[.[] | select(.headRefName == $b and (.isCrossRepository | not))] | first')
-            if [ -z "$pr" ] || [ "$pr" = "null" ]; then
-              echo "::error::No merged PR from $branch into main"
-              exit 1
-            fi
-            sha=$(jq -r '.mergeCommit.oid' <<<"$pr")
-            notes=$(jq -r '.body // ""' <<<"$pr")
-          else
-            branch="$PR_REF"
-            sha="$PR_MERGE_SHA"
-            notes="$PR_BODY"
+          version="${INPUT_VERSION#v}"
+          if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::version must look like 1.2.3, got '$INPUT_VERSION'"
+            exit 1
           fi
-          tag="${branch#release/}"
+          branch="release/v$version"
+          # gh pr list matches the head branch by name, even after the branch is
+          # deleted. (The REST pulls API ignores an unknown head and returns
+          # every PR.)
+          pr=$(gh pr list --repo "$GITHUB_REPOSITORY" --state merged --base main --head "$branch" \
+            --json headRefName,isCrossRepository,mergeCommit,body \
+            | jq -c --arg b "$branch" '[.[] | select(.headRefName == $b and (.isCrossRepository | not))] | first')
+          if [ -z "$pr" ] || [ "$pr" = "null" ]; then
+            echo "::error::No merged PR from $branch into main"
+            exit 1
+          fi
+          sha=$(jq -r '.mergeCommit.oid' <<<"$pr")
+          notes=$(jq -r '.body // ""' <<<"$pr")
+          tag="v$version"
           echo "Releasing $tag from $sha"
           delimiter="EOF_$(openssl rand -hex 16)"
           {
