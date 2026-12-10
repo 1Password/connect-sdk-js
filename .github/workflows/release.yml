@@ -6,13 +6,17 @@ name: Release SDK if needed
 #
 # The `connect-sdk-js` environment only lets main, beta and release/* deploy, and
 # needs an approval from the Open Source team. Both triggers below run with the
-# ref `refs/heads/main`, so the job passes that branch rule. A `pull_request`
-# trigger would not: its ref is `refs/pull/<number>/merge`, which never matches.
+# ref `refs/heads/main`, so the publish job passes that branch rule. A
+# `pull_request` trigger would not: its ref is `refs/pull/<number>/merge`, which
+# never matches.
+#
+# Both jobs are safe to re-run. The publish job skips a version that is already on
+# npm, and the release job skips a GitHub release that already exists.
 
 on:
   # pull_request_target runs this file as it is on main, with the ref of main.
-  # The job only runs after a release PR has merged, and it checks out the
-  # merge commit, which is already on main. It never runs unmerged PR code.
+  # The jobs only run after a release PR has merged, and they check out the
+  # merge commit, which is already on main. They never run unmerged PR code.
   pull_request_target:
     branches:
       - main
@@ -28,10 +32,17 @@ on:
         type: string
 
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
 
 jobs:
-  release:
+  # Publishes to npm. It can request the OIDC token that trusted publishing uses,
+  # but it can't write to the repository.
+  publish:
+    name: Publish to npm
     runs-on: ubuntu-latest
     if: >-
       (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
@@ -42,9 +53,13 @@ jobs:
     # Must match the environment on the npm trusted publisher config.
     environment: connect-sdk-js
     permissions:
-      contents: write # create the GitHub release
+      contents: read
       id-token: write # npm trusted publishing (OIDC)
       pull-requests: read # find the merged release PR on a manual run
+    outputs:
+      tag: ${{ steps.release.outputs.tag }}
+      sha: ${{ steps.release.outputs.sha }}
+      notes: ${{ steps.release.outputs.notes }}
     steps:
       - name: Harden the runner (Audit all outbound calls)
         uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
@@ -63,7 +78,6 @@ jobs:
           PR_BODY: ${{ github.event.pull_request.body }}
           PR_MERGE_SHA: ${{ github.event.pull_request.merge_commit_sha }}
         run: |
-          body_file="$RUNNER_TEMP/release-body.md"
           if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
             version="${INPUT_VERSION#v}"
             if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
@@ -82,25 +96,27 @@ jobs:
               exit 1
             fi
             sha=$(jq -r '.mergeCommit.oid' <<<"$pr")
-            jq -r '.body // ""' <<<"$pr" > "$body_file"
+            notes=$(jq -r '.body // ""' <<<"$pr")
           else
             branch="$PR_REF"
             sha="$PR_MERGE_SHA"
-            printf '%s\n' "$PR_BODY" > "$body_file"
+            notes="$PR_BODY"
           fi
           tag="${branch#release/}"
           echo "Releasing $tag from $sha"
+          delimiter="EOF_$(openssl rand -hex 16)"
           {
             echo "tag=$tag"
             echo "sha=$sha"
-            echo "body-file=$body_file"
+            echo "notes<<$delimiter"
+            printf '%s\n' "$notes"
+            echo "$delimiter"
           } >> "$GITHUB_OUTPUT"
 
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ steps.release.outputs.sha }}
-          fetch-depth: 0
           persist-credentials: false
       - name: Setup Node
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
@@ -132,11 +148,52 @@ jobs:
       # No token: npm exchanges the job's OIDC token for a short-lived publish
       # token and adds a provenance attestation automatically.
       - name: Publish to npm
-        run: npm publish
-      - name: Make new release
-        uses: step-security/release-action@a0d8e0f90f554c15366ca2c9046bf4090d24adbe # v1.21.0
+        run: |
+          name=$(node -p "require('./package.json').name")
+          version=$(node -p "require('./package.json').version")
+          published=$(npm view "$name@$version" version 2>/dev/null || true)
+          if [ "$published" = "$version" ]; then
+            echo "::notice::$name@$version is already on npm, skipping publish"
+            exit 0
+          fi
+          npm publish
+
+  # Creates the tag and GitHub release on the published commit. It can write to
+  # the repository, but it can't publish to npm.
+  release:
+    name: GitHub release
+    needs: publish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # create the tag and GitHub release
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ needs.publish.outputs.tag }}
+      SHA: ${{ needs.publish.outputs.sha }}
+      NOTES: ${{ needs.publish.outputs.notes }}
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
         with:
-          token: ${{ secrets.GITHUB_TOKEN }}
-          tag: ${{ steps.release.outputs.tag }}
-          commit: ${{ steps.release.outputs.sha }}
-          bodyFile: ${{ steps.release.outputs.body-file }}
+          egress-policy: audit
+
+      - name: Create tag and GitHub release
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "::notice::GitHub release $TAG already exists, skipping"
+            exit 0
+          fi
+
+          # Commit the tag points at, if it exists (peeled, for annotated tags).
+          tagged=$(git ls-remote "https://github.com/$GH_REPO" "refs/tags/$TAG" "refs/tags/$TAG^{}" \
+            | sort -k2 | tail -n1 | cut -f1)
+          if [ -n "$tagged" ] && [ "$tagged" != "$SHA" ]; then
+            echo "::error::tag $TAG already exists on $tagged, not on the published commit $SHA"
+            exit 1
+          fi
+
+          notes_file="$RUNNER_TEMP/release-notes.md"
+          printf '%s\n' "$NOTES" > "$notes_file"
+          gh release create "$TAG" --target "$SHA" --title "$TAG" --notes-file "$notes_file"
+          echo "Created GitHub release $TAG on $SHA" >> "$GITHUB_STEP_SUMMARY"
