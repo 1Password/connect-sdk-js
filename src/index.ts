@@ -20,4 +20,4 @@ export {
 } from "./lib/client";
 export { ItemBuilder } from "./lib/builders";
 
-export { HttpError } from './lib/utils/error'
+export { HttpError, ConnectError } from './lib/utils/error'

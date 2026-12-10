@@ -1,9 +1,10 @@
 import * as http from "http";
 import * as https from "https";
-import axios, { AxiosError, AxiosInstance, AxiosRequestConfig } from "axios";
+import axios, { AxiosError, AxiosInstance, AxiosRequestConfig, AxiosResponse } from "axios";
 
 import { getVersion } from "./metadata";
 import { HTTPMethod, RequestOptions, Response } from "./requests";
+import { ConnectError } from "./utils/error";
 
 /**
  * The default Request Client used by the SDK if customer does not
@@ -69,7 +70,7 @@ export class HTTPClient implements IRequestClient {
             (error) => {
                 maskAuthorizationHeader(error);
                 if (error.response && error.response.data) {
-                    return Promise.reject(error.response.data);
+                    return Promise.reject(toConnectError(error.response, error.message));
                 } else {
                     return Promise.reject(error);
                 }
@@ -105,6 +106,28 @@ export interface ClientConfig {
 
 export interface ClientRequestOptions extends RequestOptions {
     authToken: string;
+}
+
+/**
+ * Turns an axios error that has a response body into a ConnectError.
+ * Connect's body is `{status, message}`. Any other body (e.g. HTML from
+ * a proxy) falls back to the HTTP status and axios's message.
+ *
+ * @param {AxiosResponse} response The error response from axios
+ * @param {string} fallbackMessage Message to use when the body has none
+ */
+function toConnectError(response: AxiosResponse, fallbackMessage: string): ConnectError {
+    const data: unknown = response.data;
+
+    if (data && typeof data === "object") {
+        const body = data as { status?: unknown; message?: unknown };
+        if (typeof body.message === "string") {
+            const status = typeof body.status === "number" ? body.status : response.status;
+            return new ConnectError(status, body.message);
+        }
+    }
+
+    return new ConnectError(response.status, fallbackMessage);
 }
 
 function maskAuthorizationHeader(error: AxiosError) {
