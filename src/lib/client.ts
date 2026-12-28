@@ -57,9 +57,15 @@ export class HTTPClient implements IRequestClient {
             headers: this.defaultHeaders,
         } as AxiosRequestConfig;
 
-        if (conf.keepAlive) {
-            axiosConfig.httpsAgent = new https.Agent({ keepAlive: true });
-            axiosConfig.httpAgent = new http.Agent({ keepAlive: true });
+        const isLocalhost = conf.serverURL && new URL(conf.serverURL).hostname === "localhost";
+        if (conf.keepAlive || isLocalhost) {
+            const options = {
+                keepAlive: conf.keepAlive,
+                // Try both loopback addresses when only one accepts connections.
+                autoSelectFamily: isLocalhost ? true : undefined,
+            };
+            axiosConfig.httpsAgent = new https.Agent(options);
+            axiosConfig.httpAgent = new http.Agent(options);
         }
 
         const axiosInstance = axios.create(axiosConfig);
@@ -100,6 +106,7 @@ export interface IRequestClient {
 }
 
 export interface ClientConfig {
+    serverURL?: string;
     keepAlive?: boolean;
     timeout?: number;
 }
