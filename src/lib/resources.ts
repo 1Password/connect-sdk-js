@@ -1,4 +1,8 @@
-import { Stream } from "stream";
+import { Stream, Readable } from "stream";
+import { createWriteStream } from "fs";
+import { link, mkdtemp, rename, rm } from "fs/promises";
+import path from "path";
+import { pipeline } from "stream/promises";
 import {
     Item as SimpleItem,
     ObjectSerializer,
@@ -372,11 +376,40 @@ export class Files extends OPResource {
      * @param {string} fileId - File's ID
      * @returns {Promise<Stream>}
      */
-    public async getFileContentStream(vaultQuery: string, itemQuery: string, fileId: string): Promise<Stream> {
+    public async getFileContentStream(vaultQuery: string, itemQuery: string, fileId: string): Promise<Readable> {
         const url = await this.generateFileContentUrl(vaultQuery, itemQuery, fileId);
-        const { data }: { data: Stream } = await this.adapter.sendRequest("get", url, { responseType: "stream" });
+        const { data }: { data: Readable } = await this.adapter.sendRequest("get", url, { responseType: "stream" });
 
         return data;
+    }
+
+    public async downloadFile(
+        vaultQuery: string,
+        itemQuery: string,
+        fileId: string,
+        targetDirectory: string,
+        overwrite: boolean,
+    ): Promise<string> {
+        const { name } = await this.getById(vaultQuery, itemQuery, fileId);
+        if (!name || name === "." || name === ".." || /[\\/\0:]/.test(name)) {
+            throw new Error("Invalid file name");
+        }
+
+        const destination = path.join(targetDirectory, name);
+        const temporaryDirectory = await mkdtemp(path.join(targetDirectory, ".connect-"));
+        const temporaryFile = path.join(temporaryDirectory, "download");
+        try {
+            const content = await this.getFileContentStream(vaultQuery, itemQuery, fileId);
+            await pipeline(content, createWriteStream(temporaryFile, { mode: 0o600 }));
+            if (overwrite) {
+                await rename(temporaryFile, destination);
+            } else {
+                await link(temporaryFile, destination);
+            }
+            return destination;
+        } finally {
+            await rm(temporaryDirectory, { recursive: true, force: true });
+        }
     }
 
     private async generateFilesUrl(vaultQuery: string, itemQuery: string): Promise<string> {
