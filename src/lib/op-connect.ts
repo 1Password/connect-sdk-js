@@ -330,4 +330,24 @@ export class OPConnect {
     public async getFileContentStream(vaultQuery: string, itemQuery: string, fileId: string): Promise<Stream> {
         return this.files.getFileContentStream(vaultQuery, itemQuery, fileId);
     }
+
+    /**
+     * Download an Item's file into an existing directory and return the saved path.
+     *
+     * @param {string} vaultQuery - the Vault's title or ID
+     * @param {string} itemQuery - the Item's title or ID
+     * @param {string} fileId - File's ID
+     * @param {string} targetDirectory - directory to save the file in
+     * @param {boolean} overwrite - replace an existing file with the same name
+     * @returns {Promise<string>}
+     */
+    public async downloadFile(
+        vaultQuery: string,
+        itemQuery: string,
+        fileId: string,
+        targetDirectory: string,
+        overwrite: boolean,
+    ): Promise<string> {
+        return this.files.downloadFile(vaultQuery, itemQuery, fileId, targetDirectory, overwrite);
+    }
 }

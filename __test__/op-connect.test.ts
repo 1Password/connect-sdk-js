@@ -1,4 +1,7 @@
 import { Stream, Readable } from "stream";
+import { mkdtemp, readFile, rm } from "fs/promises";
+import { tmpdir } from "os";
+import path from "path";
 import nock from "nock";
 import { isAxiosError } from "axios";
 import {ConnectError, FullItem, ItemBuilder, OnePasswordConnect, Vault} from "../src";
@@ -40,6 +43,31 @@ describe("Test OnePasswordConnect CRUD", () => {
     afterEach(() => {
         nock.restore();
         apiMock.nock.cleanAll();
+    });
+
+    test("downloadFile", async () => {
+        const directory = await mkdtemp(path.join(tmpdir(), "connect-"));
+        const destination = path.join(directory, "file.bin");
+        const bytes = Buffer.from([0, 255, 128]);
+        const download = async (overwrite: boolean) => {
+            apiMock.getFileById().reply(200, { id: FILE_ID, name: "file.bin" });
+            apiMock.getFileContent().reply(200, overwrite ? Buffer.from("replacement") : bytes);
+            return op.downloadFile(VAULT_ID, ITEM_ID, FILE_ID, directory, overwrite);
+        };
+
+        try {
+            await expect(download(false)).resolves.toBe(destination);
+            expect(await readFile(destination)).toEqual(bytes);
+            await expect(download(false)).rejects.toMatchObject({ code: "EEXIST" });
+            expect(await readFile(destination)).toEqual(bytes);
+            await expect(download(true)).resolves.toBe(destination);
+            expect(await readFile(destination, "utf8")).toBe("replacement");
+            apiMock.getFileById().reply(200, { id: FILE_ID, name: "../file.bin" });
+            await expect(op.downloadFile(VAULT_ID, ITEM_ID, FILE_ID, directory, true))
+                .rejects.toThrow("Invalid file name");
+        } finally {
+            await rm(directory, { recursive: true, force: true });
+        }
     });
 
     test("list vaults", async () => {
